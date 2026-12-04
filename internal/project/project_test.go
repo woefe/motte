@@ -131,6 +131,16 @@ func TestReadFileValidation(t *testing.T) {
 			wantRe: "webserver",
 		},
 		{
+			name:   "allow entry matching every domain",
+			yaml:   "image: ghcr.io/woefe/motte/base:latest\nnetwork:\n  allow:\n    - \"*.\"\n",
+			wantRe: "*.",
+		},
+		{
+			name:   "allow entry with port zero",
+			yaml:   "image: ghcr.io/woefe/motte/base:latest\nnetwork:\n  allow:\n    - \"host:tcp:0\"\n",
+			wantRe: "port 0",
+		},
+		{
 			name:   "bad group name",
 			yaml:   "image: ghcr.io/woefe/motte/base:latest\nnetwork:\n  allowGroups:\n    - Bad_Group\n",
 			wantRe: "Bad_Group",
@@ -209,6 +219,27 @@ func TestPolicyGroupValidationErrors(t *testing.T) {
 	testutil.WriteConfigFile(t, "policies/bad.yaml", "allow:\n  - \"webserver\"\n")
 	if _, err := EffectiveAllow(proj, "/tmp/project.yaml"); err == nil || !strings.Contains(err.Error(), "webserver") {
 		t.Fatalf("error = %v, want bad-rule error naming `webserver`", err)
+	}
+
+	testutil.WriteConfigFile(t, "policies/bad.yaml", "allow:\n  - \"*.\"\n")
+	if _, err := EffectiveAllow(proj, "/tmp/project.yaml"); err == nil || !strings.Contains(err.Error(), "*.") {
+		t.Fatalf("error = %v, want fail-closed error naming `*.`", err)
+	}
+}
+
+// TestResolveCurrentFailsClosedOnInvalidAllow checks that launch resolution
+// rejects an allow entry that would silently widen egress, naming the entry.
+func TestResolveCurrentFailsClosedOnInvalidAllow(t *testing.T) {
+	testutil.IsolatedConfigDir(t)
+	store := testutil.NewFakeStore(secrets.ErrNotFound, nil)
+	if _, err := WriteCurrent(Config{
+		Image: "ghcr.io/woefe/motte/base:latest",
+		Allow: []string{"*."},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolveCurrentWithStore(store); err == nil || !strings.Contains(err.Error(), "*.") {
+		t.Fatalf("resolveCurrentWithStore = %v, want fail-closed error naming `*.`", err)
 	}
 }
 
