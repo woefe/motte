@@ -5,6 +5,7 @@
 package launcher
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -193,9 +194,9 @@ func convergeOnReuse(ctx context.Context, name string, sandbox *msb.Sandbox, sta
 	if err != nil {
 		return fmt.Errorf("sandbox %s: reading the stored config: %w", name, err)
 	}
-	stored, err := parseStoredSecrets(configJSON)
+	stored, err := storedSecrets(name, configJSON)
 	if err != nil {
-		return fmt.Errorf("sandbox %s: %w", name, err)
+		return err
 	}
 	reportPolicyDrift(ctx, sandbox, state.policyFingerprint)
 	status, err := sandbox.Status(ctx)
@@ -216,6 +217,16 @@ func convergeOnReuse(ctx context.Context, name string, sandbox *msb.Sandbox, sta
 		return err
 	}
 	return nil
+}
+
+// storedSecrets parses a reused sandbox's stored config, failing closed on
+// malformed data: the error names the sandbox and points at --replace.
+func storedSecrets(name, configJSON string) ([]storedSecret, error) {
+	stored, err := parseStoredSecrets(configJSON)
+	if err != nil {
+		return nil, fmt.Errorf("sandbox %s: %w; recreate it with --replace", name, err)
+	}
+	return stored, nil
 }
 
 // reportPolicyDrift tells the user that a reused VM runs an image or network
@@ -334,11 +345,18 @@ func parseStoredSecrets(configJSON string) ([]storedSecret, error) {
 	if network == nil || network.Secrets == nil || len(network.Secrets.Secrets) == 0 {
 		return nil, nil
 	}
+	// Secrets are stored as an array or a map keyed by name; select the
+	// container by its leading byte so a malformed entry keeps its own error.
+	raw := bytes.TrimSpace(network.Secrets.Secrets)
 	var docs []storedSecretJSON
-	if err := json.Unmarshal(network.Secrets.Secrets, &docs); err != nil {
+	if len(raw) > 0 && raw[0] == '[' {
+		if err := json.Unmarshal(raw, &docs); err != nil {
+			return nil, fmt.Errorf("parsing sandbox config secrets: %w", err)
+		}
+	} else {
 		// A map keyed by name; fold the keys into the env var slot.
 		keyed := map[string]storedSecretJSON{}
-		if err := json.Unmarshal(network.Secrets.Secrets, &keyed); err != nil {
+		if err := json.Unmarshal(raw, &keyed); err != nil {
 			return nil, fmt.Errorf("parsing sandbox config secrets: %w", err)
 		}
 		for key, doc := range keyed {
@@ -419,41 +437,49 @@ type storedSubJSON struct {
 
 // hostPatternValue accepts the shapes `HostPattern` serializes to: a string
 // ("any", an exact host, or a "*.suffix") or an externally tagged object
-// ({"exact":h}, {"wildcard":h}, {"any":null}).
+// ({"exact":h}, {"wildcard":h}, {"any":null}). Any other shape is an error, so
+// malformed durable data never widens a secret to every host.
 type hostPatternValue struct {
 	pattern string
 }
 
 func (h *hostPatternValue) UnmarshalJSON(data []byte) error {
-	var str string
-	if err := json.Unmarshal(data, &str); err == nil {
-		h.pattern = str
-		return nil
-	}
-	var fields map[string]any
-	if err := json.Unmarshal(data, &fields); err != nil {
+	var raw any
+	if err := json.Unmarshal(data, &raw); err != nil {
 		return fmt.Errorf("host pattern: %w", err)
 	}
-	if value, ok := fields["wildcard"]; ok {
-		str, ok := value.(string)
-		if !ok {
-			return fmt.Errorf("host pattern: wildcard must be a string")
+	switch v := raw.(type) {
+	case string:
+		h.pattern = v
+		return nil
+	case map[string]any:
+		// An externally tagged HostPattern object carries exactly one tag.
+		if len(v) != 1 {
+			break
 		}
-		h.pattern = str
-		return nil
-	}
-	if value, ok := fields["exact"]; ok {
-		str, ok := value.(string)
-		if !ok {
-			return fmt.Errorf("host pattern: exact must be a string")
+		if value, ok := v["wildcard"]; ok {
+			str, ok := value.(string)
+			if !ok {
+				return fmt.Errorf("host pattern: wildcard must be a string")
+			}
+			h.pattern = str
+			return nil
 		}
-		h.pattern = str
-		return nil
-	}
-	_, any := fields["any"]
-	if len(fields) == 0 || (any && len(fields) == 1) {
-		h.pattern = "*"
-		return nil
+		if value, ok := v["exact"]; ok {
+			str, ok := value.(string)
+			if !ok {
+				return fmt.Errorf("host pattern: exact must be a string")
+			}
+			h.pattern = str
+			return nil
+		}
+		if value, ok := v["any"]; ok {
+			if value != nil {
+				return fmt.Errorf("host pattern: any must be null")
+			}
+			h.pattern = "*"
+			return nil
+		}
 	}
 	return fmt.Errorf("host pattern: unknown shape %s", string(data))
 }
