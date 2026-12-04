@@ -115,8 +115,16 @@ func AssertRule(t *testing.T, got, want msb.PolicyRule) {
 			t.Errorf("protocols = %v, want %v", got.Protocols, want.Protocols)
 		}
 	}
-	if got.Port != want.Port || len(got.Ports) != len(want.Ports) {
-		t.Errorf("ports = {port %q, ports %v}, want {%q %v}", got.Port, got.Ports, want.Port, want.Ports)
+	if got.Port != want.Port {
+		t.Errorf("port = %q, want %q", got.Port, want.Port)
+	}
+	if len(got.Ports) != len(want.Ports) {
+		t.Fatalf("ports = %v, want %v", got.Ports, want.Ports)
+	}
+	for i := range want.Ports {
+		if got.Ports[i] != want.Ports[i] {
+			t.Errorf("ports = %v, want %v", got.Ports, want.Ports)
+		}
 	}
 }
 
