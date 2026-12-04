@@ -58,7 +58,10 @@ func TestPrepareGuest(t *testing.T) {
 // closes the returned channel after the event stream drains.
 func TestLogCreationProgress(t *testing.T) {
 	events := make(chan msb.CreationProgress, 8)
-	for _, kind := range []string{"pull", "pull", "startup", "startup"} {
+	for _, kind := range []msb.CreationProgressKind{
+		msb.CreationProgressPull, msb.CreationProgressPull,
+		msb.CreationProgressStartup, msb.CreationProgressStartup,
+	} {
 		events <- msb.CreationProgress{Kind: kind}
 	}
 	close(events)
@@ -96,8 +99,8 @@ func TestLogCreationProgressSkipsUnknownKinds(t *testing.T) {
 	}
 }
 
-// TestParseStoredSecrets covers the durable config shapes: array or map,
-// HostPattern objects or strings, and the injection alias.
+// TestParseStoredSecrets covers the durable config shapes: raw or inspection
+// view, array or map, HostPattern objects or strings, and the injection alias.
 func TestParseStoredSecrets(t *testing.T) {
 	arrayShape := `{"network":{"secrets":{"secrets":[
 		{"env_var":"EXAMPLE_API_KEY","value":"","source":{"kind":"env","var":"MOTTE_SECRET_EXAMPLE_API_KEY"},
@@ -132,6 +135,17 @@ func TestParseStoredSecrets(t *testing.T) {
 	}
 	if len(stored) != 1 || stored[0].EnvVar != "OPEN_KEY" || stored[0].Allow[0] != "ok.example.com" {
 		t.Fatalf("map stored = %+v", stored)
+	}
+
+	// The inspection view nests the network document under spec.
+	inspectionShape := `{"kind":"local","spec":{"network":{"secrets":{"secrets":[
+		{"env_var":"SPEC_KEY","value":"","allowed_hosts":[{"exact":"spec.example.com"}]}]}}}}`
+	stored, err = parseStoredSecrets(inspectionShape)
+	if err != nil {
+		t.Fatalf("parseStoredSecrets(inspection): %v", err)
+	}
+	if len(stored) != 1 || stored[0].EnvVar != "SPEC_KEY" || stored[0].Allow[0] != "spec.example.com" {
+		t.Fatalf("inspection stored = %+v", stored)
 	}
 
 	// No secrets section, no entries.
