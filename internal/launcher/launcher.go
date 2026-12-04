@@ -102,12 +102,9 @@ func openSandbox(
 		}
 		return sandbox, nil
 	}
-	handle, err := msb.GetSandbox(ctx, name)
+	sandbox, err := msb.GetSandbox(ctx, name)
 	if err == nil {
-		if err := convergeOnReuse(ctx, name, handle, state); err != nil {
-			return nil, err
-		}
-		return handle.ConnectOrStart(ctx)
+		return reuseSandbox(ctx, sandbox, state)
 	}
 	if !msb.IsKind(err, msb.ErrSandboxNotFound) {
 		return nil, fmt.Errorf("looking up sandbox %s: %w", name, err)
@@ -123,16 +120,27 @@ func openSandbox(
 	}
 	if msb.IsKind(createErr, msb.ErrSandboxAlreadyExists) {
 		// A concurrent launch created it first; converge on that VM.
-		handle, handleErr := msb.GetSandbox(ctx, name)
-		if handleErr != nil {
+		existing, lookupErr := msb.GetSandbox(ctx, name)
+		if lookupErr != nil {
 			return nil, createErr
 		}
-		if err := convergeOnReuse(ctx, name, handle, state); err != nil {
-			return nil, err
-		}
-		return handle.ConnectOrStart(ctx)
+		return reuseSandbox(ctx, existing, state)
 	}
 	return nil, createErr
+}
+
+// reuseSandbox converges the desired state onto an existing VM and connects
+// to it, starting it when it is stopped.
+func reuseSandbox(ctx context.Context, sandbox *msb.Sandbox, state launchState) (*msb.Sandbox, error) {
+	if err := convergeOnReuse(ctx, sandbox.Name(), sandbox, state); err != nil {
+		_ = sandbox.Close()
+		return nil, err
+	}
+	if err := sandbox.EnsureRunning(ctx); err != nil {
+		_ = sandbox.Close()
+		return nil, err
+	}
+	return sandbox, nil
 }
 
 // guestRunner is the exec subset of Sandbox used by prepareGuest.
@@ -162,11 +170,6 @@ func prepareGuest(ctx context.Context, runner guestRunner, name string) error {
 	return nil
 }
 
-// secretModder is the modify subset shared by Sandbox and SandboxHandle.
-type secretModder interface {
-	Modify(ctx context.Context, opts msb.ModifyOptions) (*msb.SandboxModificationPlan, error)
-}
-
 // convergeAfterCreate applies secrets to a freshly created sandbox. The VM
 // booted without them, so the restart policy reboots it with the secrets in
 // place. The stored config of a fresh sandbox carries no secrets yet.
@@ -185,14 +188,22 @@ func convergeAfterCreate(ctx context.Context, sandbox *msb.Sandbox, desired []pr
 // convergeOnReuse diffs the stored sandbox config against the desired secrets
 // and fixes drift: a stopped VM gets the persisted patch applied for its next
 // start; a running VM gets a note instead (its restart is left to the user).
-func convergeOnReuse(ctx context.Context, name string, handle *msb.SandboxHandle, state launchState) error {
-	stored, err := parseStoredSecrets(handle.ConfigJSON())
+func convergeOnReuse(ctx context.Context, name string, sandbox *msb.Sandbox, state launchState) error {
+	configJSON, err := sandbox.ConfigJSON(ctx)
+	if err != nil {
+		return fmt.Errorf("sandbox %s: reading the stored config: %w", name, err)
+	}
+	stored, err := parseStoredSecrets(configJSON)
 	if err != nil {
 		return fmt.Errorf("sandbox %s: %w", name, err)
 	}
-	reportPolicyDrift(handle, state.policyFingerprint)
-	if handle.Status() == msb.SandboxStatusRunning {
-		plan, err := modifySecrets(ctx, handle, name, stored, state.secrets, msb.ModificationPolicyNextStart)
+	reportPolicyDrift(ctx, sandbox, state.policyFingerprint)
+	status, err := sandbox.Status(ctx)
+	if err != nil {
+		return fmt.Errorf("sandbox %s: reading the status: %w", name, err)
+	}
+	if status == msb.SandboxStatusRunning {
+		plan, err := modifySecrets(ctx, sandbox, name, stored, state.secrets, msb.ModificationPolicyNextStart)
 		if err != nil {
 			return err
 		}
@@ -201,7 +212,7 @@ func convergeOnReuse(ctx context.Context, name string, handle *msb.SandboxHandle
 		}
 		return nil
 	}
-	if _, err := modifySecrets(ctx, handle, name, stored, state.secrets, msb.ModificationPolicyNextStart); err != nil {
+	if _, err := modifySecrets(ctx, sandbox, name, stored, state.secrets, msb.ModificationPolicyNextStart); err != nil {
 		return err
 	}
 	return nil
@@ -209,12 +220,12 @@ func convergeOnReuse(ctx context.Context, name string, handle *msb.SandboxHandle
 
 // reportPolicyDrift tells the user that a reused VM runs an image or network
 // policy that is no longer the current one.
-func reportPolicyDrift(handle *msb.SandboxHandle, fingerprint string) {
-	config, err := handle.Config()
-	if err != nil || config.Labels == nil {
+func reportPolicyDrift(ctx context.Context, sandbox *msb.Sandbox, fingerprint string) {
+	config, err := sandbox.Config(ctx)
+	if err != nil || config.Spec.Labels == nil {
 		return
 	}
-	stored, ok := config.Labels[labelKey]
+	stored, ok := config.Spec.Labels[labelKey]
 	if !ok || stored == fingerprint {
 		return
 	}
@@ -225,7 +236,7 @@ func reportPolicyDrift(handle *msb.SandboxHandle, fingerprint string) {
 
 // modifySecrets builds and applies the convergence patch from the drift
 // between stored and desired secrets; it is a no-op without drift.
-func modifySecrets(ctx context.Context, modder secretModder, name string, stored []storedSecret,
+func modifySecrets(ctx context.Context, sandbox *msb.Sandbox, name string, stored []storedSecret,
 	desired []project.ResolvedSecret, policy msb.ModificationPolicy,
 ) (*msb.SandboxModificationPlan, error) {
 	upsert, remove, migrated := secretDrift(stored, desired)
@@ -235,7 +246,7 @@ func modifySecrets(ctx context.Context, modder secretModder, name string, stored
 	for _, envVar := range migrated {
 		slog.Info("migrating the stored plaintext secret to a keychain-backed env reference", "secret", envVar)
 	}
-	plan, err := modder.Modify(ctx, msb.ModifyOptions{
+	plan, err := sandbox.Modify(ctx, msb.ModifyOptions{
 		Secrets:       secretModifySpecs(upsert),
 		SecretsRemove: remove,
 		Policy:        policy,
@@ -276,10 +287,10 @@ func logCreationProgress(events <-chan msb.CreationProgress) <-chan struct{} {
 		pulled := false
 		booted := false
 		for event := range events {
-			if event.Kind == "pull" && !pulled {
+			if event.Kind == msb.CreationProgressPull && !pulled {
 				pulled = true
 				slog.Info("pulling image")
-			} else if event.Kind == "startup" && !booted {
+			} else if event.Kind == msb.CreationProgressStartup && !booted {
 				booted = true
 				slog.Info("booting sandbox")
 			}
@@ -299,7 +310,8 @@ type storedSecret struct {
 }
 
 // parseStoredSecrets extracts the secrets of a stored sandbox config JSON,
-// tolerating the durable shapes runtimes have written: secrets as an array or
+// tolerating the durable shapes runtimes have written: the network document
+// at the top level or under the inspection `spec`, secrets as an array or
 // a map, hosts as HostPattern objects or strings, and `injection` as the
 // older spelling of `substitution`.
 func parseStoredSecrets(configJSON string) ([]storedSecret, error) {
@@ -307,23 +319,26 @@ func parseStoredSecrets(configJSON string) ([]storedSecret, error) {
 		return nil, nil
 	}
 	var config struct {
-		Network *struct {
-			Secrets *struct {
-				Secrets json.RawMessage `json:"secrets"`
-			} `json:"secrets"`
-		} `json:"network"`
+		Network *storedNetwork `json:"network"`
+		Spec    *struct {
+			Network *storedNetwork `json:"network"`
+		} `json:"spec"`
 	}
 	if err := json.Unmarshal([]byte(configJSON), &config); err != nil {
 		return nil, fmt.Errorf("parsing sandbox config: %w", err)
 	}
-	if config.Network == nil || config.Network.Secrets == nil || len(config.Network.Secrets.Secrets) == 0 {
+	network := config.Network
+	if config.Spec != nil && config.Spec.Network != nil {
+		network = config.Spec.Network
+	}
+	if network == nil || network.Secrets == nil || len(network.Secrets.Secrets) == 0 {
 		return nil, nil
 	}
 	var docs []storedSecretJSON
-	if err := json.Unmarshal(config.Network.Secrets.Secrets, &docs); err != nil {
+	if err := json.Unmarshal(network.Secrets.Secrets, &docs); err != nil {
 		// A map keyed by name; fold the keys into the env var slot.
 		keyed := map[string]storedSecretJSON{}
-		if err := json.Unmarshal(config.Network.Secrets.Secrets, &keyed); err != nil {
+		if err := json.Unmarshal(network.Secrets.Secrets, &keyed); err != nil {
 			return nil, fmt.Errorf("parsing sandbox config secrets: %w", err)
 		}
 		for key, doc := range keyed {
@@ -336,6 +351,13 @@ func parseStoredSecrets(configJSON string) ([]storedSecret, error) {
 		entries = append(entries, doc.toStoredSecret())
 	}
 	return entries, nil
+}
+
+// storedNetwork is the network document of a stored sandbox config.
+type storedNetwork struct {
+	Secrets *struct {
+		Secrets json.RawMessage `json:"secrets"`
+	} `json:"secrets"`
 }
 
 // firstNonEmpty returns the first non-empty string.
