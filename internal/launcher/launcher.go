@@ -9,8 +9,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"os"
+	"os/signal"
 	"slices"
 	"strings"
+	"syscall"
 
 	msb "github.com/superradcompany/microsandbox/sdk/go"
 	"github.com/woefe/motte/internal/project"
@@ -22,7 +25,8 @@ import (
 const labelKey = "motte.policy"
 
 // Boot launches this directory's project sandbox and returns the workload's
-// exit code.
+// exit code. SIGINT and SIGTERM cancel the boot flow and run the same
+// stop/close sequence as a normal exit.
 func Boot(noPull, replace bool) (int, error) {
 	resolved, err := project.ResolveCurrent()
 	if err != nil {
@@ -32,7 +36,8 @@ func Boot(noPull, replace bool) (int, error) {
 
 	opts := sandboxOptions(resolved, noPull)
 
-	ctx := context.Background()
+	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
 
 	// Reuse the installed msb/libkrunfw pair or install the SDK's pinned
 	// runtime to ~/.microsandbox.
@@ -48,27 +53,12 @@ func Boot(noPull, replace bool) (int, error) {
 		return 1, err
 	}
 	if err := prepareGuest(ctx, sandbox, name); err != nil {
-		_ = sandbox.Stop(ctx)
-		_ = sandbox.Close()
+		shutdownSandbox(ctx, sandbox)
 		return 1, err
 	}
 	slog.Info("using sandbox", "name", name)
 
-	// Bridge this terminal to the workload; blocks until the workload exits.
-	code, attachErr := sandbox.AttachDefault(ctx)
-
-	// Stop always runs, even on attach errors; the named sandbox and its
-	// root disk persist across runs.
-	if err := sandbox.Stop(ctx); err != nil {
-		slog.Error("failed to stop sandbox", "error", err)
-	}
-	if err := sandbox.Close(); err != nil {
-		slog.Warn("failed to close the sandbox handle", "error", err)
-	}
-	if attachErr != nil {
-		return 1, fmt.Errorf("attaching to %s: %w", name, attachErr)
-	}
-	return code, nil
+	return runAttached(ctx, sandbox, name)
 }
 
 // launchState is the desired state of a launch: the resolved secrets and the
