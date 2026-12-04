@@ -130,3 +130,18 @@ func TestPoliciesLsReportsUnreadableGroups(t *testing.T) {
 		t.Errorf("stdout = %q, want the unreadable group", stdout)
 	}
 }
+
+// TestPoliciesLsReportsInvalidRuleEntries shows a fail-closed rule error under
+// the group header, naming the offending entry.
+func TestPoliciesLsReportsInvalidRuleEntries(t *testing.T) {
+	testutil.IsolatedConfigDir(t)
+	testutil.WriteConfigFile(t, "policies/work-vpn.yaml", "allow:\n  - \"*.\"\n")
+	var outBuf, errBuf bytes.Buffer
+	if err := runPoliciesLs(&outBuf, &errBuf); err != nil {
+		t.Errorf("runPoliciesLs: %v", err)
+	}
+	stdout := outBuf.String()
+	if !strings.HasPrefix(stdout, "group work-vpn:\n  <unreadable: ") || !strings.Contains(stdout, "*.") {
+		t.Errorf("stdout = %q, want the unreadable group naming `*.`", stdout)
+	}
+}
