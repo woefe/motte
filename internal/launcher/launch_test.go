@@ -216,3 +216,79 @@ func TestSecretDrift(t *testing.T) {
 		t.Fatalf("stale: upsert/remove/migrated = %+v/%v/%v", upsert, remove, migrated)
 	}
 }
+
+// TestParseStoredSecretsHostPatterns covers every legitimate host-pattern shape
+// (the string and object forms) and the malformed shapes that must fail closed.
+func TestParseStoredSecretsHostPatterns(t *testing.T) {
+	wrap := func(raw string) string {
+		return `{"network":{"secrets":{"secrets":[{"env_var":"K","allowed_hosts":[` + raw + `]}]}}}`
+	}
+	cases := []struct {
+		name    string
+		raw     string
+		want    string
+		wantErr bool
+	}{
+		{"string any", `"any"`, "any", false},
+		{"string exact", `"api.example.com"`, "api.example.com", false},
+		{"string wildcard", `"*.opencode.ai"`, "*.opencode.ai", false},
+		{"string star", `"*"`, "*", false},
+		{"object exact", `{"exact":"api.example.com"}`, "api.example.com", false},
+		{"object wildcard", `{"wildcard":"*.opencode.ai"}`, "*.opencode.ai", false},
+		{"object any", `{"any":null}`, "*", false},
+		{"empty object", `{}`, "", true},
+		{"any string", `{"any":"x"}`, "", true},
+		{"any number", `{"any":5}`, "", true},
+		{"any object", `{"any":{}}`, "", true},
+		{"exact number", `{"exact":5}`, "", true},
+		{"exact null", `{"exact":null}`, "", true},
+		{"wildcard number", `{"wildcard":5}`, "", true},
+		{"wildcard null", `{"wildcard":null}`, "", true},
+		{"multi tag", `{"exact":"a.example.com","wildcard":"*.b.com"}`, "", true},
+		{"any plus exact", `{"any":null,"exact":"a.example.com"}`, "", true},
+		{"unknown tag", `{"foo":"bar"}`, "", true},
+		{"null", `null`, "", true},
+		{"number", `5`, "", true},
+		{"bool", `true`, "", true},
+		{"array", `["a.example.com"]`, "", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stored, err := parseStoredSecrets(wrap(tc.raw))
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("parseStoredSecrets(%s) = %+v, want error", tc.raw, stored)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("parseStoredSecrets(%s): %v", tc.raw, err)
+			}
+			if len(stored) != 1 || len(stored[0].Allow) != 1 || stored[0].Allow[0] != tc.want {
+				t.Fatalf("parseStoredSecrets(%s) = %+v, want allow [%q]", tc.raw, stored, tc.want)
+			}
+		})
+	}
+}
+
+// TestStoredSecretsFailsClosed checks that a malformed stored config aborts with
+// an error naming the sandbox and pointing at --replace, while a well-formed
+// config still parses.
+func TestStoredSecretsFailsClosed(t *testing.T) {
+	malformed := `{"network":{"secrets":{"secrets":[{"env_var":"K","allowed_hosts":[{}]}]}}}`
+	_, err := storedSecrets("motte-test", malformed)
+	if err == nil {
+		t.Fatal("storedSecrets with an empty host pattern: want error")
+	}
+	for _, want := range []string{"motte-test", "--replace", "host pattern"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q missing %q", err.Error(), want)
+		}
+	}
+
+	wellFormed := `{"network":{"secrets":{"secrets":[{"env_var":"K","allowed_hosts":[{"exact":"ok.example.com"}]}]}}}`
+	stored, err := storedSecrets("motte-test", wellFormed)
+	if err != nil || len(stored) != 1 || stored[0].Allow[0] != "ok.example.com" {
+		t.Fatalf("storedSecrets(well-formed) = %+v, %v", stored, err)
+	}
+}
