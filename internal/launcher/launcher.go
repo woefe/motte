@@ -26,7 +26,10 @@ const labelKey = "motte.policy"
 
 // Boot launches this directory's project sandbox and returns the workload's
 // exit code. SIGINT and SIGTERM cancel the boot flow and run the same
-// stop/close sequence as a normal exit.
+// stop/close sequence as a normal exit; once the attach ends the signals
+// return to their default disposition, so a repeated signal during the
+// shutdown kills motte. Among terminals attached to the same sandbox, only
+// the last one to exit stops it.
 func Boot(noPull, replace bool) (int, error) {
 	resolved, err := project.ResolveCurrent()
 	if err != nil {
@@ -52,13 +55,14 @@ func Boot(noPull, replace bool) (int, error) {
 	if err != nil {
 		return 1, err
 	}
+	session := newAttachSession(sandbox, name, stopSignals)
 	if err := prepareGuest(ctx, sandbox, name); err != nil {
-		shutdownSandbox(ctx, sandbox)
+		session.exit(ctx)
 		return 1, err
 	}
 	slog.Info("using sandbox", "name", name)
 
-	return runAttached(ctx, sandbox, name)
+	return session.run(ctx)
 }
 
 // launchState is the desired state of a launch: the resolved secrets and the
