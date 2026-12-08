@@ -4,6 +4,7 @@ Motte provides isolated development environments for agentic development with th
 Environments are isolated using [microsandbox](https://docs.microsandbox.dev) microVMs.
 
 Motte is under active development.
+It still suffers from a severe "works on my machine" syndrome.
 Expect breaking changes in its commandline interface without a smooth migration path.
 
 ## Prerequisites
