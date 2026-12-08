@@ -7,6 +7,7 @@ package policies
 import (
 	"fmt"
 	"net"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -153,12 +154,18 @@ func parseRuleTarget(raw string) (string, error) {
 		return "metadata", nil
 	}
 	if rest, ok := strings.CutPrefix(raw, "*."); ok {
-		return "." + rest, nil
+		return parseDomainSuffix(rest, raw)
 	}
 	if rest, ok := strings.CutPrefix(raw, "suffix="); ok {
-		return "." + rest, nil
+		return parseDomainSuffix(rest, raw)
 	}
 	if rest, ok := strings.CutPrefix(raw, "domain="); ok {
+		if rest == "" {
+			return "", fmt.Errorf("%q names an empty domain; use domain=<host>, e.g. domain=example.com", raw)
+		}
+		if err := validateHostName(rest); err != nil {
+			return "", err
+		}
 		return rest, nil
 	}
 	if strings.Contains(raw, "/") {
@@ -171,9 +178,40 @@ func parseRuleTarget(raw string) (string, error) {
 		return raw, nil // the SDK turns a bare IP into a single-host CIDR
 	}
 	if strings.Contains(raw, ".") {
+		if err := validateHostName(raw); err != nil {
+			return "", err
+		}
 		return raw, nil
 	}
 	return "", fmt.Errorf("%q is ambiguous (a single-label hostname or a keyword typo); use domain=%s", raw, raw)
+}
+
+// hostNamePattern matches a domain name: dot-separated labels of letters,
+// digits, hyphens, and underscores, with an optional trailing FQDN dot.
+var hostNamePattern = regexp.MustCompile(`^[a-zA-Z0-9_-]+(\.[a-zA-Z0-9_-]+)*\.?$`)
+
+// validateHostName rejects a target that is not a usable domain name, so a
+// malformed entry cannot silently widen egress.
+func validateHostName(host string) error {
+	if !hostNamePattern.MatchString(host) {
+		return fmt.Errorf("invalid host %q; expected letters, digits, hyphens, underscores, and dots", host)
+	}
+	return nil
+}
+
+// parseDomainSuffix builds the SDK ".suffix" destination shared by the *.name
+// and suffix= spellings.
+func parseDomainSuffix(rest, raw string) (string, error) {
+	if rest == "" {
+		return "", fmt.Errorf(
+			"%q has an empty suffix, which would match every domain; name a domain like *.example.com",
+			raw,
+		)
+	}
+	if err := validateHostName(rest); err != nil {
+		return "", err
+	}
+	return "." + rest, nil
 }
 
 // parseRuleProtocols resolves the protocol field; an empty set matches any
@@ -202,32 +240,39 @@ func parseRuleProtocols(proto string, present bool) ([]msb.PolicyProtocol, error
 // parseRulePorts resolves the ports field; an empty set matches any port.
 func parseRulePorts(ports string) ([]string, error) {
 	switch ports {
-	case "":
-		return nil, nil
-	case "any":
+	case "", "any":
 		return nil, nil
 	}
 	if lo, hi, ok := strings.Cut(ports, "-"); ok {
 		loPort, err := parsePort(lo)
 		if err != nil {
-			return nil, fmt.Errorf("invalid port range %q", ports)
+			return nil, fmt.Errorf("invalid port range %q: %w", ports, err)
 		}
 		hiPort, err := parsePort(hi)
-		if err != nil || loPort > hiPort {
+		if err != nil {
+			return nil, fmt.Errorf("invalid port range %q: %w", ports, err)
+		}
+		if loPort > hiPort {
 			return nil, fmt.Errorf("invalid port range %q; lo must be <= hi", ports)
 		}
 		return []string{ports}, nil
 	}
 	if _, err := parsePort(ports); err != nil {
-		return nil, fmt.Errorf("invalid port %q; expected a port or a lo-hi range", ports)
+		return nil, fmt.Errorf("invalid port %q: %w", ports, err)
 	}
 	return []string{ports}, nil
 }
 
-// parsePort parses one uint16 port.
+// parsePort parses one usable port; 0 is not an egress destination.
 func parsePort(s string) (uint16, error) {
 	port, err := strconv.ParseUint(strings.TrimSpace(s), 10, 16)
-	return uint16(port), err
+	if err != nil {
+		return 0, fmt.Errorf("expected a number in 1-65535")
+	}
+	if port == 0 {
+		return 0, fmt.Errorf("port 0 is not a usable egress destination; use 1-65535")
+	}
+	return uint16(port), nil
 }
 
 // looksLikePort reports whether a protocol-slot value looks like a port

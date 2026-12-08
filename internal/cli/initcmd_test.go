@@ -95,3 +95,19 @@ func TestInitProjectRejectsUnknownEntities(t *testing.T) {
 		t.Errorf("error = %v, want missing secret error", err)
 	}
 }
+
+// TestInitProjectFailsClosedOnInvalidAllow checks that re-running init reports
+// an existing allow entry that would silently widen egress, naming the entry.
+func TestInitProjectFailsClosedOnInvalidAllow(t *testing.T) {
+	testutil.IsolatedConfigDir(t)
+	if _, err := project.WriteCurrent(project.Config{
+		Image: "ghcr.io/woefe/motte/base:latest",
+		Allow: []string{"*."},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	err := initProject(bufio.NewReader(strings.NewReader("\n\n\n")), io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "*.") {
+		t.Errorf("error = %v, want fail-closed error naming `*.`", err)
+	}
+}
