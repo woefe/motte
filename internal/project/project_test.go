@@ -62,7 +62,8 @@ func TestPresetsAndDetectPreset(t *testing.T) {
 }
 
 // TestReadWriteCurrent round-trips the current directory's project config and
-// verifies the `# Project path:` comment and 0600 file permissions.
+// verifies the `# Project path:` comment, 0600 file permissions, the always
+// listed resources section, and the default fill for configs without one.
 func TestReadWriteCurrent(t *testing.T) {
 	testutil.IsolatedConfigDir(t)
 	if _, _, err := ReadCurrent(); !errors.Is(err, ErrNotFound) {
@@ -71,6 +72,7 @@ func TestReadWriteCurrent(t *testing.T) {
 
 	want := Config{
 		Image:       "ghcr.io/woefe/motte/golang:latest",
+		Resources:   Resources{CPUs: 2, MemoryMiB: 2048, DiskMiB: 16384},
 		Allow:       []string{"*.internal.example.com"},
 		AllowGroups: []string{"work-vpn"},
 		Secrets:     []string{"EXAMPLE_API_KEY"},
@@ -86,7 +88,7 @@ func TestReadWriteCurrent(t *testing.T) {
 	if gotPath != path {
 		t.Errorf("ReadCurrent path = %q, want %q", gotPath, path)
 	}
-	if got.Image != want.Image || !slices.Equal(got.Allow, want.Allow) ||
+	if got.Image != want.Image || got.Resources != want.Resources || !slices.Equal(got.Allow, want.Allow) ||
 		!slices.Equal(got.AllowGroups, want.AllowGroups) || !slices.Equal(got.Secrets, want.Secrets) {
 		t.Errorf("ReadCurrent = %+v, want %+v", got, want)
 	}
@@ -101,6 +103,20 @@ func TestReadWriteCurrent(t *testing.T) {
 	}
 	if !strings.Contains(string(content), "# motte project\n# Project path: "+dir+"\n---\n") {
 		t.Errorf("file content = %q, want project path header and document marker", string(content))
+	}
+	if !strings.Contains(string(content), "resources:\n  cpus: 2\n  memoryMiB: 2048\n  diskMiB: 16384\n") {
+		t.Errorf("file content = %q, want the resources section listed", string(content))
+	}
+
+	// A hand-edited config without a resources section falls back to the
+	// defaults.
+	testutil.WriteConfigFile(t, "projects/other.yaml", "image: ghcr.io/woefe/motte/base:latest\n")
+	got, err = ReadFile(filepath.Join(filepath.Dir(path), "other.yaml"))
+	if err != nil {
+		t.Fatalf("ReadFile(without resources): %v", err)
+	}
+	if got.Resources != DefaultResources {
+		t.Errorf("Resources = %+v, want the defaults %+v", got.Resources, DefaultResources)
 	}
 }
 
@@ -139,6 +155,21 @@ func TestReadFileValidation(t *testing.T) {
 			name:   "bad secret name",
 			yaml:   "image: ghcr.io/woefe/motte/base:latest\nsecrets:\n  - bad-secret\n",
 			wantRe: "bad-secret",
+		},
+		{
+			name:   "zero cpus",
+			yaml:   "image: ghcr.io/woefe/motte/base:latest\nresources:\n  cpus: 0\n",
+			wantRe: "resources.cpus",
+		},
+		{
+			name:   "zero memory",
+			yaml:   "image: ghcr.io/woefe/motte/base:latest\nresources:\n  memoryMiB: 0\n",
+			wantRe: "resources.memoryMiB",
+		},
+		{
+			name:   "zero disk",
+			yaml:   "image: ghcr.io/woefe/motte/base:latest\nresources:\n  diskMiB: 0\n",
+			wantRe: "resources.diskMiB",
 		},
 	}
 	for _, test := range tests {
@@ -212,18 +243,23 @@ func TestPolicyGroupValidationErrors(t *testing.T) {
 	}
 }
 
-// TestFingerprintIncludesImageAndPolicy checks that changing either image or
-// network policy changes the fingerprint.
+// TestFingerprintIncludesImageAndPolicy checks that changing the image,
+// resource sizes, or network policy changes the fingerprint.
 func TestFingerprintIncludesImageAndPolicy(t *testing.T) {
 	allow := []string{"dns", "*.github.com"}
-	fp1 := Fingerprint("ghcr.io/woefe/motte/base:latest", allow)
-	fp2 := Fingerprint("ghcr.io/woefe/motte/golang:latest", allow)
+	resources := DefaultResources
+	fp1 := Fingerprint("ghcr.io/woefe/motte/base:latest", resources, allow)
+	fp2 := Fingerprint("ghcr.io/woefe/motte/golang:latest", resources, allow)
 	if fp1 == fp2 {
 		t.Error("Fingerprint did not change when image changed")
 	}
-	fp3 := Fingerprint("ghcr.io/woefe/motte/base:latest", append(slices.Clone(allow), "extra.example.com"))
+	fp3 := Fingerprint("ghcr.io/woefe/motte/base:latest", resources, append(slices.Clone(allow), "extra.example.com"))
 	if fp1 == fp3 {
 		t.Error("Fingerprint did not change when allow list changed")
+	}
+	fp4 := Fingerprint("ghcr.io/woefe/motte/base:latest", Resources{CPUs: 8, MemoryMiB: 8192, DiskMiB: 16384}, allow)
+	if fp1 == fp4 {
+		t.Error("Fingerprint did not change when resource sizes changed")
 	}
 }
 

@@ -66,7 +66,7 @@ func Boot(noPull, replace bool) (int, error) {
 }
 
 // launchState is the desired state of a launch: the resolved secrets and the
-// fingerprint of the image and effective network policy.
+// fingerprint of the image, resource sizes, and effective network policy.
 type launchState struct {
 	secrets           []project.ResolvedSecret
 	policyFingerprint string
@@ -212,8 +212,8 @@ func convergeOnReuse(ctx context.Context, name string, sandbox *msb.Sandbox, sta
 	return nil
 }
 
-// reportPolicyDrift tells the user that a reused VM runs an image or network
-// policy that is no longer the current one.
+// reportPolicyDrift tells the user that a reused VM runs an image, resource
+// sizes, or network policy that is no longer the current one.
 func reportPolicyDrift(ctx context.Context, sandbox *msb.Sandbox, fingerprint string) {
 	config, err := sandbox.Config(ctx)
 	if err != nil || config.Spec.Labels == nil {
@@ -224,7 +224,7 @@ func reportPolicyDrift(ctx context.Context, sandbox *msb.Sandbox, fingerprint st
 		return
 	}
 	slog.Warn(
-		"the project image or network policy changed since this VM was created; recreate it with --replace to apply it",
+		"the project image, resource sizes, or network policy changed since this VM was created; recreate it with --replace to apply it",
 	)
 }
 

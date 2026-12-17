@@ -2,9 +2,10 @@
 // ~/.config/motte/projects/<dir-hash>.yaml, plus the built-in image presets,
 // repository toolchain detection, and launch-time project resolution.
 //
-// Each project config holds the full image reference, optional extra egress
-// entries (`network.allow`) and user policy groups (`network.allowGroups`),
-// and the secrets injected into the sandbox (`secrets`).
+// Each project config holds the full image reference, the sandbox resource
+// sizes (`resources`), optional extra egress entries (`network.allow`) and
+// user policy groups (`network.allowGroups`), and the secrets injected into
+// the sandbox (`secrets`).
 package project
 
 import (
@@ -28,6 +29,33 @@ import (
 
 // ErrNotFound reports that a directory has no project config yet.
 var ErrNotFound = errors.New("project config not found")
+
+// DefaultResources are the sandbox sizes for project configs without a
+// resources section or with individual sizes left out: 4 CPUs, 4 GiB memory,
+// and an 8 GiB managed root disk.
+var DefaultResources = Resources{CPUs: 4, MemoryMiB: 4096, DiskMiB: 8192}
+
+// Resources are the sandbox sizes: CPU count, memory in MiB, and the managed
+// root disk size in MiB.
+type Resources struct {
+	CPUs      uint8  `yaml:"cpus"`
+	MemoryMiB uint32 `yaml:"memoryMiB"`
+	DiskMiB   uint32 `yaml:"diskMiB"`
+}
+
+// ValidateResources rejects zero sizes; negative numbers already fail the yaml
+// decode into the unsigned fields.
+func ValidateResources(r Resources) error {
+	switch {
+	case r.CPUs == 0:
+		return fmt.Errorf("resources.cpus must be a positive number of CPUs")
+	case r.MemoryMiB == 0:
+		return fmt.Errorf("resources.memoryMiB must be a positive size in MiB")
+	case r.DiskMiB == 0:
+		return fmt.Errorf("resources.diskMiB must be a positive size in MiB")
+	}
+	return nil
+}
 
 // presets maps the built-in image preset names to their GHCR image references.
 var presets = map[string]string{
@@ -87,6 +115,7 @@ func DetectPreset(dir string) string {
 // Config is the validated configuration of one directory's project.
 type Config struct {
 	Image       string
+	Resources   Resources
 	Allow       []string
 	AllowGroups []string
 	Secrets     []string
@@ -107,6 +136,7 @@ type ResolvedSecret struct {
 type Resolved struct {
 	SandboxName  string
 	Image        string
+	Resources    Resources
 	WorkspaceDir string
 	OpencodeDir  string
 	Rules        []msb.PolicyRule
@@ -122,9 +152,19 @@ func (r Resolved) ClearSecretEnv() {
 
 // projectFileDoc mirrors the project config YAML schema.
 type projectFileDoc struct {
-	Image   string             `yaml:"image"`
-	Network *projectNetworkDoc `yaml:"network,omitempty"`
-	Secrets []string           `yaml:"secrets,omitempty"`
+	Image     string               `yaml:"image"`
+	Resources *projectResourcesDoc `yaml:"resources,omitempty"`
+	Network   *projectNetworkDoc   `yaml:"network,omitempty"`
+	Secrets   []string             `yaml:"secrets,omitempty"`
+}
+
+// projectResourcesDoc is the resources section of a project config. The fields
+// are pointers so an absent entry falls back to its default while an explicit
+// zero fails validation.
+type projectResourcesDoc struct {
+	CPUs      *uint8  `yaml:"cpus,omitempty"`
+	MemoryMiB *uint32 `yaml:"memoryMiB,omitempty"`
+	DiskMiB   *uint32 `yaml:"diskMiB,omitempty"`
 }
 
 // projectNetworkDoc is the network section of a project config.
@@ -201,6 +241,11 @@ func ReadFile(path string) (Config, error) {
 		)
 	}
 
+	resources, err := resourcesFromDoc(doc.Resources)
+	if err != nil {
+		return Config{}, fmt.Errorf("invalid project config %s: %w", path, err)
+	}
+
 	var allow, allowGroups []string
 	if doc.Network != nil {
 		for _, entry := range doc.Network.Allow {
@@ -223,6 +268,7 @@ func ReadFile(path string) (Config, error) {
 	}
 	return Config{
 		Image:       image,
+		Resources:   resources,
 		Allow:       allow,
 		AllowGroups: allowGroups,
 		Secrets:     doc.Secrets,
@@ -246,11 +292,54 @@ func WriteCurrent(cfg Config) (string, error) {
 	return path, nil
 }
 
+// resourcesFromDoc merges a resources section over the defaults. A nil section
+// or an absent entry keeps the default; explicit zeros fail validation.
+func resourcesFromDoc(doc *projectResourcesDoc) (Resources, error) {
+	resources := DefaultResources
+	if doc == nil {
+		return resources, nil
+	}
+	if doc.CPUs != nil {
+		resources.CPUs = *doc.CPUs
+	}
+	if doc.MemoryMiB != nil {
+		resources.MemoryMiB = *doc.MemoryMiB
+	}
+	if doc.DiskMiB != nil {
+		resources.DiskMiB = *doc.DiskMiB
+	}
+	if err := ValidateResources(resources); err != nil {
+		return resources, err
+	}
+	return resources, nil
+}
+
+// resourcesToDoc normalizes zero sizes to the defaults so every generated
+// config lists a valid resources section, even when built from a Config that
+// left the sizes unset.
+func resourcesToDoc(resources Resources) *projectResourcesDoc {
+	if resources.CPUs == 0 {
+		resources.CPUs = DefaultResources.CPUs
+	}
+	if resources.MemoryMiB == 0 {
+		resources.MemoryMiB = DefaultResources.MemoryMiB
+	}
+	if resources.DiskMiB == 0 {
+		resources.DiskMiB = DefaultResources.DiskMiB
+	}
+	return &projectResourcesDoc{
+		CPUs:      &resources.CPUs,
+		MemoryMiB: &resources.MemoryMiB,
+		DiskMiB:   &resources.DiskMiB,
+	}
+}
+
 // WriteFile writes cfg to path with the `# Project path:` header comment.
 func WriteFile(path, projectDir string, cfg Config) error {
 	doc := projectFileDoc{
-		Image:   cfg.Image,
-		Secrets: cfg.Secrets,
+		Image:     cfg.Image,
+		Resources: resourcesToDoc(cfg.Resources),
+		Secrets:   cfg.Secrets,
 	}
 	if len(cfg.Allow) > 0 || len(cfg.AllowGroups) > 0 {
 		doc.Network = &projectNetworkDoc{
@@ -311,12 +400,14 @@ func ParseRules(allow []string) ([]msb.PolicyRule, error) {
 	return rules, nil
 }
 
-// Fingerprint returns a short digest of the sandbox's image and effective
-// network allow list. It rides along in a sandbox label, so a reused VM can be
-// told that the image or policy it was created with is no longer current.
-func Fingerprint(image string, allow []string) string {
+// Fingerprint returns a short digest of the sandbox's image, resource sizes,
+// and effective network allow list. It rides along in a sandbox label, so a
+// reused VM can be told that the image, sizes, or policy it was created with
+// are no longer current.
+func Fingerprint(image string, resources Resources, allow []string) string {
 	digest := sha256.New()
 	_, _ = fmt.Fprintf(digest, "image=%s\n", image)
+	_, _ = fmt.Fprintf(digest, "resources=%d/%d/%d\n", resources.CPUs, resources.MemoryMiB, resources.DiskMiB)
 	for _, entry := range allow {
 		_, _ = fmt.Fprintf(digest, "%s\n", entry)
 	}
@@ -371,10 +462,11 @@ func resolveCurrentWithStore(store secrets.Store) (Resolved, error) {
 	return Resolved{
 		SandboxName:  "motte-" + hash,
 		Image:        proj.Image,
+		Resources:    proj.Resources,
 		WorkspaceDir: workspaceDir,
 		OpencodeDir:  opencodeDir,
 		Rules:        rules,
-		Fingerprint:  Fingerprint(proj.Image, allow),
+		Fingerprint:  Fingerprint(proj.Image, proj.Resources, allow),
 		Secrets:      resolvedSecrets,
 	}, nil
 }

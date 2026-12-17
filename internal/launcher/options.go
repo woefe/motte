@@ -6,11 +6,12 @@ import (
 	"github.com/woefe/motte/internal/project"
 )
 
-// sandboxOptions builds the options for creating a project's sandbox: 4 CPUs,
-// 4 GiB memory, the current working directory mounted at /workspace, the user's
-// OpenCode config directory mounted read-only at /etc/opencode, deny-by-default
-// egress with allow rules and TLS interception enabled, and the `opencode`
-// workload.
+// sandboxOptions builds the options for creating a project's sandbox: the
+// project's resource sizes (CPUs, memory, and a managed root disk, defaulting
+// to 4 CPUs, 4 GiB memory, and 8 GiB disk), the current working directory
+// mounted at /workspace, the user's OpenCode config directory mounted
+// read-only at /etc/opencode, deny-by-default egress with allow rules and TLS
+// interception enabled, and the `opencode` workload.
 //
 // Replacing an existing VM is the launcher's call (see --replace), so no
 // replace option is set here. With noPull set it leaves the image pull policy
@@ -19,8 +20,9 @@ import (
 func sandboxOptions(resolved project.Resolved, noPull bool) []msb.SandboxOption {
 	opts := []msb.SandboxOption{
 		msb.WithImage(resolved.Image),
-		msb.WithCPUs(4),
-		msb.WithMemory(4096),
+		msb.WithCPUs(resolved.Resources.CPUs),
+		msb.WithMemory(resolved.Resources.MemoryMiB),
+		msb.WithRootDisk(msb.RootDisk.Managed(resolved.Resources.DiskMiB)),
 		msb.WithWorkdir("/workspace"),
 		msb.WithShell("/bin/bash"),
 		msb.WithUser("motte"),

@@ -1,10 +1,10 @@
 // The `motte init` subcommand: interactively configure this directory's
 // project.
 //
-// Prompts for the image preset (or keeps an existing custom image), the user
-// policy groups, and the secrets. Re-running `init` pre-fills its prompts from
-// the existing project config and preserves hand-edited `network.allow`
-// entries.
+// Prompts for the image preset (or keeps an existing custom image), the
+// sandbox resource sizes, the user policy groups, and the secrets. Re-running
+// `init` pre-fills its prompts from the existing project config and preserves
+// hand-edited `network.allow` entries.
 package cli
 
 import (
@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -72,6 +73,10 @@ func initProject(in *bufio.Reader, errOut io.Writer) error {
 	if err != nil {
 		return err
 	}
+	resources, err := promptInitResources(in, errOut, existing.Resources)
+	if err != nil {
+		return err
+	}
 	groups, err := promptInitGroups(in, errOut, availableGroups, existing.AllowGroups)
 	if err != nil {
 		return err
@@ -87,6 +92,7 @@ func initProject(in *bufio.Reader, errOut io.Writer) error {
 
 	cfg := project.Config{
 		Image:       image,
+		Resources:   resources,
 		Allow:       existing.Allow,
 		AllowGroups: groups,
 		Secrets:     selectedSecrets,
@@ -140,6 +146,60 @@ func promptInitImage(
 		choice,
 		presets,
 	)
+}
+
+// promptInitResources prompts for the sandbox sizes as cpus/memoryMiB/diskMiB,
+// defaulting to the existing config or the built-in defaults.
+func promptInitResources(
+	in *bufio.Reader,
+	errOut io.Writer,
+	current project.Resources,
+) (project.Resources, error) {
+	defaultChoice := current
+	if defaultChoice == (project.Resources{}) {
+		defaultChoice = project.DefaultResources
+	}
+	label := fmt.Sprintf("%d/%d/%d", defaultChoice.CPUs, defaultChoice.MemoryMiB, defaultChoice.DiskMiB)
+	answer, err := promptLine(
+		in,
+		errOut,
+		fmt.Sprintf("resources cpus/memoryMiB/diskMiB [%s]: ", label),
+	)
+	if err != nil {
+		return project.Resources{}, err
+	}
+	trimmed := strings.TrimSpace(answer)
+	if trimmed == "" {
+		return defaultChoice, nil
+	}
+	invalid := fmt.Errorf(
+		"invalid resources %q: use cpus/memoryMiB/diskMiB, e.g. %s",
+		trimmed,
+		label,
+	)
+	// The bit sizes cap the parse at the field widths of Resources.
+	bitSizes := [3]int{8, 32, 32}
+	parts := strings.Split(trimmed, "/")
+	if len(parts) != 3 {
+		return project.Resources{}, invalid
+	}
+	var parsed [3]uint64
+	for i, part := range parts {
+		value, err := strconv.ParseUint(part, 10, bitSizes[i])
+		if err != nil {
+			return project.Resources{}, invalid
+		}
+		parsed[i] = value
+	}
+	resources := project.Resources{
+		CPUs:      uint8(parsed[0]),
+		MemoryMiB: uint32(parsed[1]),
+		DiskMiB:   uint32(parsed[2]),
+	}
+	if err := project.ValidateResources(resources); err != nil {
+		return project.Resources{}, err
+	}
+	return resources, nil
 }
 
 // promptInitGroups prompts for comma-separated user policy groups.

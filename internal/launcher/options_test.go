@@ -67,10 +67,11 @@ func TestSandboxOptions(t *testing.T) {
 	resolved := project.Resolved{
 		SandboxName:  "motte-1234567890ab",
 		Image:        image,
+		Resources:    project.Resources{CPUs: 2, MemoryMiB: 2048, DiskMiB: 16384},
 		WorkspaceDir: "/host/workspace",
 		OpencodeDir:  "/host/opencode",
 		Rules:        rules,
-		Fingerprint:  project.Fingerprint(image, allow),
+		Fingerprint:  project.Fingerprint(image, project.Resources{CPUs: 2, MemoryMiB: 2048, DiskMiB: 16384}, allow),
 	}
 	opts := sandboxOptions(resolved, false)
 	config := applyOptions(opts)
@@ -78,8 +79,15 @@ func TestSandboxOptions(t *testing.T) {
 	if config.Image != image {
 		t.Errorf("Image = %q, want %q", config.Image, image)
 	}
-	if config.CPUs != 4 || config.MemoryMiB != 4096 {
+	// The resource sizes come from the resolved project, not hardcoded values.
+	if config.CPUs != 2 || config.MemoryMiB != 2048 {
 		t.Errorf("CPUs/Memory = %d/%d", config.CPUs, config.MemoryMiB)
+	}
+	if config.RootDisk == nil {
+		t.Fatal("RootDisk not set")
+	}
+	if config.RootDisk.Kind() != msb.RootDiskKindManaged || config.RootDisk.SizeMiB != 16384 {
+		t.Errorf("RootDisk = %+v, want a managed disk of 16384 MiB", config.RootDisk)
 	}
 	if config.Workdir != "/workspace" || config.Shell != "/bin/bash" {
 		t.Errorf("Workdir/Shell = %q/%q", config.Workdir, config.Shell)

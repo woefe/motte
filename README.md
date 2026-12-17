@@ -19,17 +19,21 @@ Building images locally also needs `podman` and [Task](https://taskfile.dev).
 Initialize a project in your repository directory and launch OpenCode:
 
 ```sh
-motte init # configure this directory's image, policy groups, and secrets
+motte init # configure this directory's image, resource sizes, policy groups, and secrets
 motte oc   # start the sandbox and attach the OpenCode TUI (`oc` is an alias of `opencode`)
 ```
 
-`motte init` prompts for an image preset (`base`, `golang`, `rails`, `web` — defaulting to the detected toolchain in the directory), the user policy groups to include, and the secrets to inject, then writes `~/.config/motte/projects/<dir-hash>.yaml`:
+`motte init` prompts for an image preset (`base`, `golang`, `rails`, `web` — defaulting to the detected toolchain in the directory), the VM resource sizes (`cpus`, `memoryMiB`, `diskMiB`), the user policy groups to include, and the secrets to inject, then writes `~/.config/motte/projects/<dir-hash>.yaml`:
 
 ```yaml
 # motte project
 # Project path: /home/you/src/motte
 ---
 image: ghcr.io/woefe/motte/golang:latest
+resources:
+  cpus: 4
+  memoryMiB: 4096
+  diskMiB: 8192
 network:
   allow:
     - "*.internal.example.com"
@@ -40,7 +44,7 @@ secrets:
 ```
 
 Re-running `motte init` pre-fills its prompts from the existing project config.
-You can also hand-edit the project YAML to set a custom image reference or add project-specific `network.allow` entries.
+You can also hand-edit the project YAML to set a custom image reference, adjust the resource sizes, or add project-specific `network.allow` entries.
 
 `motte opencode` (or `motte oc`) pulls the configured image, starts a microsandbox microVM, and launches the OpenCode TUI with the current directory mounted read-write at `/workspace`.
 Each directory has its own VM named `motte-<dir-hash>`; the launcher prints the name it uses.
