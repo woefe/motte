@@ -35,6 +35,10 @@ resources:
   memoryMiB: 4096
   diskMiB: 8192
 network:
+  # DNS rebind protection blocks names that resolve to private addresses.
+  # Only disable it if you know what you are doing.
+  dns:
+    rebindProtection: true
   allow:
     - "*.internal.example.com"
   allowGroups:
@@ -44,7 +48,7 @@ secrets:
 ```
 
 Re-running `motte init` pre-fills its prompts from the existing project config.
-You can also hand-edit the project YAML to set a custom image reference, adjust the resource sizes, or add project-specific `network.allow` entries.
+You can also hand-edit the project YAML to set a custom image reference, adjust the resource sizes, disable DNS rebind protection, or add project-specific `network.allow` entries.
 
 `motte opencode` (or `motte oc`) pulls the configured image, starts a microsandbox microVM, and launches the OpenCode TUI with the current directory mounted read-write at `/workspace`.
 Each directory has its own VM named `motte-<dir-hash>`; the launcher prints the name it uses.

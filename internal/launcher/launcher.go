@@ -66,7 +66,8 @@ func Boot(noPull, replace bool) (int, error) {
 }
 
 // launchState is the desired state of a launch: the resolved secrets and the
-// fingerprint of the image, resource sizes, and effective network policy.
+// fingerprint of the image, resource sizes, DNS rebind protection, and
+// effective network policy.
 type launchState struct {
 	secrets           []project.ResolvedSecret
 	policyFingerprint string
@@ -224,7 +225,7 @@ func reportPolicyDrift(ctx context.Context, sandbox *msb.Sandbox, fingerprint st
 		return
 	}
 	slog.Warn(
-		"the project image, resource sizes, or network policy changed since this VM was created; recreate it with --replace to apply it",
+		"the project image, resource sizes, or network settings changed since this VM was created; recreate it with --replace to apply it",
 	)
 }
 

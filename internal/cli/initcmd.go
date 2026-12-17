@@ -4,7 +4,7 @@
 // Prompts for the image preset (or keeps an existing custom image), the
 // sandbox resource sizes, the user policy groups, and the secrets. Re-running
 // `init` pre-fills its prompts from the existing project config and preserves
-// hand-edited `network.allow` entries.
+// hand-edited `network.allow` entries and DNS settings.
 package cli
 
 import (
@@ -91,11 +91,12 @@ func initProject(in *bufio.Reader, errOut io.Writer) error {
 	}
 
 	cfg := project.Config{
-		Image:       image,
-		Resources:   resources,
-		Allow:       existing.Allow,
-		AllowGroups: groups,
-		Secrets:     selectedSecrets,
+		Image:            image,
+		Resources:        resources,
+		RebindProtection: existing.RebindProtection,
+		Allow:            existing.Allow,
+		AllowGroups:      groups,
+		Secrets:          selectedSecrets,
 	}
 	if err := project.WriteFile(path, projectDir, cfg); err != nil {
 		return err

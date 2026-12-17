@@ -60,8 +60,15 @@ func TestInitProjectCreatesAndUpdates(t *testing.T) {
 	if !strings.Contains(string(content), "resources:\n  cpus: 4\n  memoryMiB: 4096\n  diskMiB: 8192\n") {
 		t.Errorf("file content = %q, want the resources section listed", string(content))
 	}
+	if !strings.Contains(string(content), "    rebindProtection: true\n") {
+		t.Errorf("file content = %q, want the default rebind protection flag listed", string(content))
+	}
 
-	// Simulate a hand-edit adding network.allow extras.
+	// Simulate a hand-edit adding network.allow extras and disabling DNS
+	// rebind protection; `motte init` does not prompt for the flag and must
+	// preserve it.
+	disabled := false
+	cfg.RebindProtection = &disabled
 	cfg.Allow = []string{"*.internal.example.com"}
 	if err := project.WriteFile(path, "/workspace", cfg); err != nil {
 		t.Fatal(err)
@@ -83,6 +90,9 @@ func TestInitProjectCreatesAndUpdates(t *testing.T) {
 	}
 	if cfg.Resources != (project.Resources{CPUs: 2, MemoryMiB: 2048, DiskMiB: 16384}) {
 		t.Errorf("Resources = %+v, want {2 2048 16384}", cfg.Resources)
+	}
+	if cfg.RebindProtection == nil || *cfg.RebindProtection {
+		t.Errorf("RebindProtection = %+v, want the hand-edited false preserved", cfg.RebindProtection)
 	}
 	if !slices.Equal(cfg.Allow, []string{"*.internal.example.com"}) {
 		t.Errorf("Allow = %v, want preserved [*.internal.example.com]", cfg.Allow)

@@ -4,8 +4,8 @@
 //
 // Each project config holds the full image reference, the sandbox resource
 // sizes (`resources`), optional extra egress entries (`network.allow`) and
-// user policy groups (`network.allowGroups`), and the secrets injected into
-// the sandbox (`secrets`).
+// user policy groups (`network.allowGroups`), the DNS settings
+// (`network.dns`), and the secrets injected into the sandbox (`secrets`).
 package project
 
 import (
@@ -113,12 +113,21 @@ func DetectPreset(dir string) string {
 }
 
 // Config is the validated configuration of one directory's project.
+// RebindProtection is nil unless the config sets it explicitly; nil means the
+// default (rebind protection enabled).
 type Config struct {
-	Image       string
-	Resources   Resources
-	Allow       []string
-	AllowGroups []string
-	Secrets     []string
+	Image            string
+	Resources        Resources
+	RebindProtection *bool
+	Allow            []string
+	AllowGroups      []string
+	Secrets          []string
+}
+
+// EffectiveRebindProtection reports whether DNS rebind protection is enabled
+// for the config; an unset flag defaults to enabled.
+func (c Config) EffectiveRebindProtection() bool {
+	return c.RebindProtection == nil || *c.RebindProtection
 }
 
 // ResolvedSecret is one secret resolved for a sandbox launch: its env var name,
@@ -134,14 +143,15 @@ type ResolvedSecret struct {
 // Resolved holds everything the launcher needs to boot the current directory's
 // project sandbox.
 type Resolved struct {
-	SandboxName  string
-	Image        string
-	Resources    Resources
-	WorkspaceDir string
-	OpencodeDir  string
-	Rules        []msb.PolicyRule
-	Fingerprint  string
-	Secrets      []ResolvedSecret
+	SandboxName      string
+	Image            string
+	Resources        Resources
+	RebindProtection bool
+	WorkspaceDir     string
+	OpencodeDir      string
+	Rules            []msb.PolicyRule
+	Fingerprint      string
+	Secrets          []ResolvedSecret
 }
 
 // ClearSecretEnv unsets the host environment variables exported for the
@@ -169,8 +179,14 @@ type projectResourcesDoc struct {
 
 // projectNetworkDoc is the network section of a project config.
 type projectNetworkDoc struct {
-	Allow       []string `yaml:"allow,omitempty"`
-	AllowGroups []string `yaml:"allowGroups,omitempty"`
+	Allow       []string       `yaml:"allow,omitempty"`
+	AllowGroups []string       `yaml:"allowGroups,omitempty"`
+	DNS         *projectDNSDoc `yaml:"dns,omitempty"`
+}
+
+// projectDNSDoc is the dns section of a project config.
+type projectDNSDoc struct {
+	RebindProtection *bool `yaml:"rebindProtection,omitempty"`
 }
 
 // CurrentPath returns the path to the current directory's project config file.
@@ -247,6 +263,7 @@ func ReadFile(path string) (Config, error) {
 	}
 
 	var allow, allowGroups []string
+	var rebindProtection *bool
 	if doc.Network != nil {
 		for _, entry := range doc.Network.Allow {
 			if _, err := policies.ParseAllowRule(entry); err != nil {
@@ -260,6 +277,9 @@ func ReadFile(path string) (Config, error) {
 			}
 			allowGroups = append(allowGroups, group)
 		}
+		if doc.Network.DNS != nil {
+			rebindProtection = doc.Network.DNS.RebindProtection
+		}
 	}
 	for _, sec := range doc.Secrets {
 		if err := secrets.ValidateName(sec); err != nil {
@@ -267,11 +287,12 @@ func ReadFile(path string) (Config, error) {
 		}
 	}
 	return Config{
-		Image:       image,
-		Resources:   resources,
-		Allow:       allow,
-		AllowGroups: allowGroups,
-		Secrets:     doc.Secrets,
+		Image:            image,
+		Resources:        resources,
+		RebindProtection: rebindProtection,
+		Allow:            allow,
+		AllowGroups:      allowGroups,
+		Secrets:          doc.Secrets,
 	}, nil
 }
 
@@ -334,6 +355,13 @@ func resourcesToDoc(resources Resources) *projectResourcesDoc {
 	}
 }
 
+// rebindProtectionComment is injected under the network key of every generated
+// project config; yaml.v3 cannot emit comments through the struct tags used
+// here. The key appears at the top level only, so the match is unambiguous.
+const rebindProtectionComment = "" +
+	"  # DNS rebind protection blocks names that resolve to private addresses.\n" +
+	"  # Only disable it if you know what you are doing.\n"
+
 // WriteFile writes cfg to path with the `# Project path:` header comment.
 func WriteFile(path, projectDir string, cfg Config) error {
 	doc := projectFileDoc{
@@ -341,11 +369,12 @@ func WriteFile(path, projectDir string, cfg Config) error {
 		Resources: resourcesToDoc(cfg.Resources),
 		Secrets:   cfg.Secrets,
 	}
-	if len(cfg.Allow) > 0 || len(cfg.AllowGroups) > 0 {
-		doc.Network = &projectNetworkDoc{
-			Allow:       cfg.Allow,
-			AllowGroups: cfg.AllowGroups,
-		}
+	// The network section is always listed: it carries the rebind protection
+	// flag with its warning comment.
+	doc.Network = &projectNetworkDoc{
+		Allow:       cfg.Allow,
+		AllowGroups: cfg.AllowGroups,
+		DNS:         dnsToDoc(cfg.RebindProtection),
 	}
 	var buf bytes.Buffer
 	buf.WriteString("# motte project\n")
@@ -361,7 +390,18 @@ func WriteFile(path, projectDir string, cfg Config) error {
 	if err := encoder.Close(); err != nil {
 		return fmt.Errorf("serializing project config %s: %w", path, err)
 	}
-	return config.WriteAtomic(path, buf.Bytes())
+	out := strings.Replace(buf.String(), "network:\n", "network:\n"+rebindProtectionComment, 1)
+	return config.WriteAtomic(path, []byte(out))
+}
+
+// dnsToDoc normalizes an unset rebind protection flag to enabled so every
+// generated config lists the flag with an explicit value.
+func dnsToDoc(rebindProtection *bool) *projectDNSDoc {
+	enabled := true
+	if rebindProtection != nil {
+		enabled = *rebindProtection
+	}
+	return &projectDNSDoc{RebindProtection: &enabled}
 }
 
 // EffectiveAllow computes the deduplicated egress allow list for a project
@@ -401,13 +441,14 @@ func ParseRules(allow []string) ([]msb.PolicyRule, error) {
 }
 
 // Fingerprint returns a short digest of the sandbox's image, resource sizes,
-// and effective network allow list. It rides along in a sandbox label, so a
-// reused VM can be told that the image, sizes, or policy it was created with
-// are no longer current.
-func Fingerprint(image string, resources Resources, allow []string) string {
+// DNS rebind protection, and effective network allow list. It rides along in a
+// sandbox label, so a reused VM can be told that the image, sizes, or policy
+// it was created with are no longer current.
+func Fingerprint(image string, resources Resources, rebindProtection bool, allow []string) string {
 	digest := sha256.New()
 	_, _ = fmt.Fprintf(digest, "image=%s\n", image)
 	_, _ = fmt.Fprintf(digest, "resources=%d/%d/%d\n", resources.CPUs, resources.MemoryMiB, resources.DiskMiB)
+	_, _ = fmt.Fprintf(digest, "rebindProtection=%v\n", rebindProtection)
 	for _, entry := range allow {
 		_, _ = fmt.Fprintf(digest, "%s\n", entry)
 	}
@@ -459,15 +500,17 @@ func resolveCurrentWithStore(store secrets.Store) (Resolved, error) {
 	if err != nil {
 		return Resolved{}, err
 	}
+	rebindProtection := proj.EffectiveRebindProtection()
 	return Resolved{
-		SandboxName:  "motte-" + hash,
-		Image:        proj.Image,
-		Resources:    proj.Resources,
-		WorkspaceDir: workspaceDir,
-		OpencodeDir:  opencodeDir,
-		Rules:        rules,
-		Fingerprint:  Fingerprint(proj.Image, proj.Resources, allow),
-		Secrets:      resolvedSecrets,
+		SandboxName:      "motte-" + hash,
+		Image:            proj.Image,
+		Resources:        proj.Resources,
+		RebindProtection: rebindProtection,
+		WorkspaceDir:     workspaceDir,
+		OpencodeDir:      opencodeDir,
+		Rules:            rules,
+		Fingerprint:      Fingerprint(proj.Image, proj.Resources, rebindProtection, allow),
+		Secrets:          resolvedSecrets,
 	}, nil
 }
 
