@@ -35,8 +35,6 @@ resources:
   memoryMiB: 4096
   diskMiB: 8192
 network:
-  # DNS rebind protection blocks names that resolve to private addresses.
-  # Only disable it if you know what you are doing.
   dns:
     rebindProtection: true
   allow:

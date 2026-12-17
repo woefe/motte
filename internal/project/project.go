@@ -355,13 +355,6 @@ func resourcesToDoc(resources Resources) *projectResourcesDoc {
 	}
 }
 
-// rebindProtectionComment is injected under the network key of every generated
-// project config; yaml.v3 cannot emit comments through the struct tags used
-// here. The key appears at the top level only, so the match is unambiguous.
-const rebindProtectionComment = "" +
-	"  # DNS rebind protection blocks names that resolve to private addresses.\n" +
-	"  # Only disable it if you know what you are doing.\n"
-
 // WriteFile writes cfg to path with the `# Project path:` header comment.
 func WriteFile(path, projectDir string, cfg Config) error {
 	doc := projectFileDoc{
@@ -370,7 +363,7 @@ func WriteFile(path, projectDir string, cfg Config) error {
 		Secrets:   cfg.Secrets,
 	}
 	// The network section is always listed: it carries the rebind protection
-	// flag with its warning comment.
+	// flag.
 	doc.Network = &projectNetworkDoc{
 		Allow:       cfg.Allow,
 		AllowGroups: cfg.AllowGroups,
@@ -390,8 +383,7 @@ func WriteFile(path, projectDir string, cfg Config) error {
 	if err := encoder.Close(); err != nil {
 		return fmt.Errorf("serializing project config %s: %w", path, err)
 	}
-	out := strings.Replace(buf.String(), "network:\n", "network:\n"+rebindProtectionComment, 1)
-	return config.WriteAtomic(path, []byte(out))
+	return config.WriteAtomic(path, buf.Bytes())
 }
 
 // dnsToDoc normalizes an unset rebind protection flag to enabled so every

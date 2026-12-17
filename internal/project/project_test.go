@@ -274,8 +274,7 @@ func TestFingerprintIncludesImageAndPolicy(t *testing.T) {
 }
 
 // TestRebindProtectionConfig covers the network.dns.rebindProtection flag: an
-// absent flag means enabled, an explicit false survives round-trips, and
-// generated configs always list the flag with its warning comment.
+// absent flag means enabled, and an explicit false survives round-trips.
 func TestRebindProtectionConfig(t *testing.T) {
 	testutil.IsolatedConfigDir(t)
 	path, err := CurrentPath()
@@ -316,10 +315,8 @@ func TestRebindProtectionConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	comment := "  # DNS rebind protection blocks names that resolve to private addresses.\n" +
-		"  # Only disable it if you know what you are doing.\n"
-	if !strings.Contains(string(content), "network:\n"+comment+"  dns:\n    rebindProtection: false\n") {
-		t.Errorf("file content = %q, want the flag and warning comment", string(content))
+	if !strings.Contains(string(content), "network:\n  dns:\n    rebindProtection: false\n") {
+		t.Errorf("file content = %q, want the flag listed", string(content))
 	}
 
 	// A generated default config lists the flag as enabled.
