@@ -6,11 +6,12 @@ import (
 	"github.com/woefe/motte/internal/project"
 )
 
-// sandboxOptions builds the options for creating a project's sandbox: 4 CPUs,
-// 4 GiB memory, the current working directory mounted at /workspace, the user's
-// OpenCode config directory mounted read-only at /etc/opencode, deny-by-default
-// egress with allow rules and TLS interception enabled, and the `opencode`
-// workload.
+// sandboxOptions builds the options for creating a project's sandbox: the
+// project's resource sizes (CPUs, memory, and a managed root disk, defaulting
+// to 4 CPUs, 4 GiB memory, and 8 GiB disk), the current working directory
+// mounted at /workspace, the user's OpenCode config directory mounted
+// read-only at /etc/opencode, deny-by-default egress with allow rules and TLS
+// interception enabled, and the `opencode` workload.
 //
 // Replacing an existing VM is the launcher's call (see --replace), so no
 // replace option is set here. With noPull set it leaves the image pull policy
@@ -19,8 +20,9 @@ import (
 func sandboxOptions(resolved project.Resolved, noPull bool) []msb.SandboxOption {
 	opts := []msb.SandboxOption{
 		msb.WithImage(resolved.Image),
-		msb.WithCPUs(4),
-		msb.WithMemory(4096),
+		msb.WithCPUs(resolved.Resources.CPUs),
+		msb.WithMemory(resolved.Resources.MemoryMiB),
+		msb.WithRootDisk(msb.RootDisk.Managed(resolved.Resources.DiskMiB)),
 		msb.WithWorkdir("/workspace"),
 		msb.WithShell("/bin/bash"),
 		msb.WithUser("motte"),
@@ -36,7 +38,7 @@ func sandboxOptions(resolved project.Resolved, noPull bool) []msb.SandboxOption 
 		msb.WithScripts(map[string]string{
 			"check": "opencode --version",
 		}),
-		msb.WithNetwork(networkConfig(resolved.Rules)),
+		msb.WithNetwork(networkConfig(resolved.Rules, resolved.RebindProtection)),
 		msb.WithLabels(map[string]string{labelKey: resolved.Fingerprint}),
 	}
 	// Secrets are deliberately absent here: create-time raw values persist
@@ -65,11 +67,14 @@ func secretModifySpecs(desired []project.ResolvedSecret) map[string]msb.SecretMo
 }
 
 // networkConfig wraps the project's egress allow rules into a deny-by-default
-// egress NetworkConfig with TLS interception enabled.
-func networkConfig(rules []msb.PolicyRule) *msb.NetworkConfig {
+// egress NetworkConfig with TLS interception enabled and the DNS rebind
+// protection from the project config.
+func networkConfig(rules []msb.PolicyRule, rebindProtection bool) *msb.NetworkConfig {
+	rebind := rebindProtection
 	return &msb.NetworkConfig{
 		DefaultEgress:  msb.PolicyActionDeny,
 		DefaultIngress: msb.PolicyActionAllow,
+		DNS:            &msb.DNSConfig{RebindProtection: &rebind},
 		Rules:          rules,
 		TLS:            &msb.TLSConfig{},
 	}

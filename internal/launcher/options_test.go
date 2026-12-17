@@ -41,9 +41,12 @@ func TestNetworkConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseRules: %v", err)
 	}
-	config := networkConfig(rules)
+	config := networkConfig(rules, true)
 	if config.DefaultEgress != msb.PolicyActionDeny || config.DefaultIngress != msb.PolicyActionAllow {
 		t.Errorf("defaults = %v/%v, want deny/allow", config.DefaultEgress, config.DefaultIngress)
+	}
+	if config.DNS == nil || config.DNS.RebindProtection == nil || !*config.DNS.RebindProtection {
+		t.Errorf("DNS = %+v, want rebind protection enabled", config.DNS)
 	}
 	if len(config.Rules) != 2 {
 		t.Fatalf("rules = %+v, want 2", config.Rules)
@@ -55,22 +58,30 @@ func TestNetworkConfig(t *testing.T) {
 	if config.TLS == nil {
 		t.Error("TLS not set")
 	}
+
+	disabled := networkConfig(rules, false)
+	if disabled.DNS == nil || disabled.DNS.RebindProtection == nil || *disabled.DNS.RebindProtection {
+		t.Errorf("DNS = %+v, want rebind protection disabled", disabled.DNS)
+	}
 }
 
 func TestSandboxOptions(t *testing.T) {
 	image := "base"
 	allow := []string{"dns", "*.github.com", "*.opencode.ai"}
+	resources := project.Resources{CPUs: 2, MemoryMiB: 2048, DiskMiB: 16384}
 	rules, err := project.ParseRules(allow)
 	if err != nil {
 		t.Fatalf("ParseRules: %v", err)
 	}
 	resolved := project.Resolved{
-		SandboxName:  "motte-1234567890ab",
-		Image:        image,
-		WorkspaceDir: "/host/workspace",
-		OpencodeDir:  "/host/opencode",
-		Rules:        rules,
-		Fingerprint:  project.Fingerprint(image, allow),
+		SandboxName:      "motte-1234567890ab",
+		Image:            image,
+		Resources:        resources,
+		RebindProtection: false,
+		WorkspaceDir:     "/host/workspace",
+		OpencodeDir:      "/host/opencode",
+		Rules:            rules,
+		Fingerprint:      project.Fingerprint(image, resources, false, allow),
 	}
 	opts := sandboxOptions(resolved, false)
 	config := applyOptions(opts)
@@ -78,8 +89,15 @@ func TestSandboxOptions(t *testing.T) {
 	if config.Image != image {
 		t.Errorf("Image = %q, want %q", config.Image, image)
 	}
-	if config.CPUs != 4 || config.MemoryMiB != 4096 {
+	// The resource sizes come from the resolved project, not hardcoded values.
+	if config.CPUs != 2 || config.MemoryMiB != 2048 {
 		t.Errorf("CPUs/Memory = %d/%d", config.CPUs, config.MemoryMiB)
+	}
+	if config.RootDisk == nil {
+		t.Fatal("RootDisk not set")
+	}
+	if config.RootDisk.Kind() != msb.RootDiskKindManaged || config.RootDisk.SizeMiB != 16384 {
+		t.Errorf("RootDisk = %+v, want a managed disk of 16384 MiB", config.RootDisk)
 	}
 	if config.Workdir != "/workspace" || config.Shell != "/bin/bash" {
 		t.Errorf("Workdir/Shell = %q/%q", config.Workdir, config.Shell)
@@ -123,6 +141,11 @@ func TestSandboxOptions(t *testing.T) {
 
 	if config.Network == nil || config.Network.DefaultEgress != msb.PolicyActionDeny {
 		t.Fatalf("Network = %+v", config.Network)
+	}
+	// The rebind protection flag comes from the resolved project; this
+	// resolved disables it.
+	if config.Network.DNS == nil || config.Network.DNS.RebindProtection == nil || *config.Network.DNS.RebindProtection {
+		t.Errorf("Network.DNS = %+v, want rebind protection disabled", config.Network.DNS)
 	}
 	// One rule per allow entry, in declared order.
 	if len(config.Network.Rules) != len(allow) {
