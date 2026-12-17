@@ -7,7 +7,7 @@ require (
 	github.com/superradcompany/microsandbox/sdk/go v0.8.4
 	github.com/zalando/go-keyring v0.2.8
 	go.yaml.in/yaml/v3 v3.0.6
-	golang.org/x/term v0.47.0
+	golang.org/x/term v0.49.0
 )
 
 require (
@@ -17,5 +17,5 @@ require (
 	github.com/spf13/pflag v1.1.0 // indirect
 	github.com/stretchr/testify v1.12.1 // indirect
 	github.com/superradcompany/microsandbox/sdk/go/core v0.8.4 // indirect
-	golang.org/x/sys v0.50.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
 )
