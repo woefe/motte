@@ -11,6 +11,33 @@
     "mise"
   ],
   "minimumReleaseAge": "3 days",
+  "packageRules": [
+    {
+      "description": "Batch minor and patch updates for mise tools into a single PR",
+      "matchManagers": ["mise"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "mise tools"
+    },
+    {
+      "description": "Batch minor and patch updates for Go modules into a single PR",
+      "matchManagers": ["gomod"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "go modules"
+    },
+    {
+      "description": "Batch 0.x major updates for Go modules into the go modules group",
+      "matchManagers": ["gomod"],
+      "matchUpdateTypes": ["major"],
+      "matchNewValue": "/^v?0\\./",
+      "groupName": "go modules"
+    },
+    {
+      "description": "Batch minor and patch updates for GitHub Actions into a single PR",
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "github actions"
+    }
+  ],
   "postUpdateOptions": [
     "gomodTidy"
   ]
