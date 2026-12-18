@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" src="logo.svg">
+    <img src="logo-dark.svg" width="128" alt="Motte logo">
+  </picture>
+</p>
+
 # Motte
 
 Motte provides isolated development environments for agentic development with the [OpenCode](https://opencode.ai) coding agent.

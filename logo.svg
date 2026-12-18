@@ -1,0 +1,22 @@
+<svg width="300" height="300" viewBox="0 0 300 300" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="title desc">
+  <title id="title">Motte logo</title>
+  <desc id="desc">A motte and bailey castle whose keep holds the OpenCode O as a recessed window: motte mound, crenellated bailey walls, pennant flag, and the squared O with its translucent panel.</desc>
+
+  <!-- motte: earthen mound -->
+  <path d="M0 300L36 258H264L300 300Z" fill="#EEEEEE"/>
+
+  <!-- bailey walls with crenellations -->
+  <path d="M36 258V170H48V186H60V170H72V186H84V170H96V258Z" fill="#EEEEEE"/>
+  <path d="M204 258V170H216V186H228V170H240V186H252V170H264V258Z" fill="#EEEEEE"/>
+
+  <!-- keep with crenellations and a recess for the O -->
+  <path fill="#EEEEEE" fill-rule="evenodd" d="M96 258V52H108V72H120V52H132V72H144V52H156V72H168V52H180V72H192V52H204V258ZM100 104H200V225H100Z"/>
+
+  <!-- pennant -->
+  <path d="M147 14H153V52H147Z" fill="#EEEEEE"/>
+  <path d="M153 18L183 27L153 36Z" fill="#EEEEEE"/>
+
+  <!-- opencode O (scaled 0.35) set into the keep -->
+  <path d="M171 196H129V154H171V196Z" fill="#EEEEEE" fill-opacity="0.28"/>
+  <path d="M171 133H129V196H171V133ZM192 217H108V112H192V217Z" fill="#EEEEEE"/>
+</svg>
